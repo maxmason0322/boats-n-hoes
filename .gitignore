@@ -1,0 +1,5 @@
+*.token
+*.env
+secrets/
+discord-bot-reset-token.txt
+server.properties

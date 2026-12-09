@@ -1,0 +1,14 @@
+[Unit]
+Description=Allow Minecraft RCON (25575) from localhost only
+After=network-pre.target
+Before=minecraft.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/nft delete table inet mc_rcon
+ExecStart=/usr/sbin/nft -f /home/maxmason/minecraft-automation/systemd/mc-rcon.nft
+ExecStop=/usr/sbin/nft delete table inet mc_rcon
+
+[Install]
+WantedBy=multi-user.target

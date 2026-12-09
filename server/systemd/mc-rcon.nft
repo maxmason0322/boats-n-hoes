@@ -1,0 +1,6 @@
+table inet mc_rcon {
+	chain input {
+		type filter hook input priority -10; policy accept;
+		iifname != "lo" tcp dport 25575 drop
+	}
+}

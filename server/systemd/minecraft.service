@@ -1,0 +1,21 @@
+[Unit]
+Description=Fabric Minecraft Server
+After=network-online.target mc-rcon-firewall.service
+Wants=network-online.target mc-rcon-firewall.service
+
+[Service]
+Type=simple
+User=maxmason
+WorkingDirectory=/home/maxmason/minecraft-server
+ExecStart=/usr/bin/java -Xms512M -Xmx6G -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -jar fabric-server-launch.jar nogui
+# Graceful shutdown: send `stop` over RCON and wait for the world to save.
+ExecStop=/home/maxmason/bin/mc --stop-and-wait $MAINPID
+TimeoutStopSec=200
+# Minecraft exits 143 when it gets SIGTERM (fallback path); treat it as clean.
+SuccessExitStatus=0 143
+Restart=on-failure
+RestartSec=15
+StandardInput=null
+
+[Install]
+WantedBy=multi-user.target
