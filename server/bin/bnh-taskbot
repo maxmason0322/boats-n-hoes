@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""In-game task board: watches server chat for `!task` commands and manages GitHub Issues
+on the Boats 'N Hoes project board. Replies in game via RCON tellraw.
+
+  !task add <title>         create a task (Todo)
+  !task list                open tasks
+  !task show <#>            details + link
+  !task start <#>           move to In Progress
+  !task done <#>            close it (Done)
+  !task todo <#>            move back to Todo (reopens if closed)
+  !task note <#> <text>     add a comment
+"""
+import os
+import re
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent.parent / "lib"))
+
+from bnh import config, rcon  # noqa: E402
+from bnh.github import Board, GitHub  # noqa: E402
+
+CHAT_RE = re.compile(r"^\[[\d:]+\] \[Server thread/INFO\]: (?:\[Not Secure\] )?<([A-Za-z0-9_]{1,16})> (.*)$")
+LABEL = "task"
+COOLDOWN = 3.0
+HELP = [
+    ("!task add <title>", "aqua"), (" new task  ", "gray"),
+    ("!task list", "aqua"), ("  ", "gray"),
+    ("!task show/start/done/todo <#>", "aqua"), ("  ", "gray"),
+    ("!task note <#> <text>", "aqua"),
+]
+
+
+class TaskBot:
+    def __init__(self):
+        self.gh = GitHub()
+        self.board = Board(self.gh, config.get("GITHUB_PROJECT_NUMBER"))
+        self.last_cmd = {}
+
+    # ---- GitHub side ----
+    def open_tasks(self):
+        owner, name = self.gh.repo.split("/")
+        data = self.gh.graphql(
+            """query($o:String!,$n:String!,$l:[String!]){ repository(owner:$o,name:$n){
+                 issues(first:50, states:OPEN, labels:$l, orderBy:{field:CREATED_AT,direction:ASC}){ nodes{
+                   number title projectItems(first:5){ nodes{ project{ id }
+                     fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }""",
+            o=owner, n=name, l=[LABEL],
+        )
+        out = []
+        for issue in data["repository"]["issues"]["nodes"]:
+            status = "Todo"
+            for item in issue["projectItems"]["nodes"]:
+                if item["project"]["id"] == self.board.id and item["fieldValueByName"]:
+                    status = item["fieldValueByName"]["name"]
+            out.append((issue["number"], status, issue["title"]))
+        return out
+
+    def task(self, num):
+        issue = self.gh.get_issue(num)
+        if "pull_request" in issue or LABEL not in {l["name"] for l in issue["labels"]}:
+            raise LookupError(f"#{num} isn't a task")
+        return issue
+
+    # ---- commands ----
+    def handle(self, player, text):
+        parts = text.split(maxsplit=2)
+        sub = parts[1].lower() if len(parts) > 1 else "help"
+        arg = parts[2] if len(parts) > 2 else ""
+        reply = lambda *p: rcon.tellraw(player, list(p))  # noqa: E731
+        everyone = lambda *p: rcon.tellraw("@a", list(p))  # noqa: E731
+
+        if sub == "add":
+            title = arg.strip()
+            if not 3 <= len(title) <= 120:
+                return reply(("Usage: !task add <title> (3-120 characters)", "red"))
+            issue = self.gh.create_issue(
+                title,
+                f"Added in-game by **{player}** on {time.strftime('%Y-%m-%d')}.\n\n"
+                "_Manage it from Minecraft chat with `!task start`, `!task done` or `!task note` and this task's number._",
+                labels=[LABEL],
+            )
+            self.board.add_issue(issue, "Todo")
+            return everyone((f"{player} added ", "white"), (f"#{issue['number']} ", "yellow"), (title, "white"))
+
+        if sub == "list":
+            tasks = self.open_tasks()
+            if not tasks:
+                return reply(("No open tasks. Add one with !task add <title>", "gray"))
+            colors = {"todo": "white", "in progress": "green"}
+            reply((f"{len(tasks)} open task(s):", "white"))
+            for num, status, title in tasks[:10]:
+                rcon.tellraw(player, [(f"#{num} ", "yellow"), (f"[{status}] ", colors.get(status.lower(), "gray")),
+                                      (title[:60], "white")])
+            if len(tasks) > 10:
+                reply((f"…and {len(tasks) - 10} more on the board: {self.board.url}", "gray"))
+            return None
+
+        if sub in {"show", "start", "done", "todo", "note"}:
+            m = re.match(r"#?(\d+)\s*(.*)$", arg, re.S)
+            if not m:
+                return reply((f"Usage: !task {sub} <#>" + (" <text>" if sub == "note" else ""), "red"))
+            num, rest = int(m.group(1)), m.group(2).strip()
+            issue = self.task(num)
+            title = issue["title"]
+
+            if sub == "show":
+                state = "closed" if issue["state"] == "closed" else "open"
+                reply((f"#{num} ", "yellow"), (title, "white"), (f" ({state})", "gray"))
+                return reply((issue["html_url"], "aqua"))
+
+            if sub == "note":
+                if not rest:
+                    return reply(("Usage: !task note <#> <text>", "red"))
+                self.gh.comment(num, f"**{player}** (in-game): {rest}")
+                return reply(("Note added to ", "white"), (f"#{num}", "yellow"))
+
+            item = self.board.add(issue["node_id"])  # idempotent; returns the existing item
+            if sub == "start":
+                if issue["state"] == "closed":
+                    self.gh.update_issue(num, state="open")
+                self.board.set_status(item, "In Progress")
+                self.gh.comment(num, f"**{player}** started working on this (in-game).")
+                return everyone((f"{player} started ", "white"), (f"#{num} ", "yellow"), (title, "white"))
+            if sub == "done":
+                self.gh.update_issue(num, state="closed", state_reason="completed")
+                self.board.set_status(item, "Done")
+                self.gh.comment(num, f"Marked done in-game by **{player}**.")
+                return everyone(("✔ ", "green"), (f"{player} finished ", "white"), (f"#{num} ", "yellow"),
+                                (title, "white"))
+            if sub == "todo":
+                if issue["state"] == "closed":
+                    self.gh.update_issue(num, state="open")
+                self.board.set_status(item, "Todo")
+                return reply((f"#{num} ", "yellow"), ("moved back to Todo", "white"))
+
+        return reply(*HELP)
+
+    def on_chat(self, player, message):
+        if not message.lower().startswith("!task"):
+            return
+        now = time.time()
+        if now - self.last_cmd.get(player, 0) < COOLDOWN:
+            return
+        self.last_cmd[player] = now
+        print(f"{player}: {message}", flush=True)
+        try:
+            self.handle(player, message)
+        except LookupError as e:
+            rcon.tellraw(player, [(str(e), "red")])
+        except Exception as e:
+            traceback.print_exc()
+            msg = "Task not found." if "404" in str(e) else "Couldn't reach the task board, try again later."
+            try:
+                rcon.tellraw(player, [(msg, "red")])
+            except Exception:
+                pass
+
+
+def follow(path):
+    """Yield new lines of the server log, surviving log rotation and server restarts."""
+    f, inode = None, None
+    while True:
+        if f is None:
+            try:
+                f = open(path, encoding="utf-8", errors="replace")
+                inode = os.fstat(f.fileno()).st_ino
+                f.seek(0, os.SEEK_END)
+            except FileNotFoundError:
+                time.sleep(2)
+                continue
+        line = f.readline()
+        if line:
+            yield line.rstrip("\n")
+            continue
+        time.sleep(0.5)
+        try:
+            st = os.stat(path)
+            if st.st_ino != inode or st.st_size < f.tell():
+                f.close()
+                f = open(path, encoding="utf-8", errors="replace")  # new log: read from the start
+                inode = os.fstat(f.fileno()).st_ino
+        except FileNotFoundError:
+            pass
+
+
+def main():
+    if not config.get("GITHUB_TOKEN") or not config.get("GITHUB_PROJECT_NUMBER"):
+        print(f"GITHUB_TOKEN and GITHUB_PROJECT_NUMBER must be set in {config.ENV_FILE}", file=sys.stderr)
+        return 1
+    bot = TaskBot()
+    print(f"task bot watching chat; board {bot.board.url}", flush=True)
+    for line in follow(config.SERVER_DIR / "logs" / "latest.log"):
+        m = CHAT_RE.match(line)
+        if m:
+            bot.on_chat(m.group(1), m.group(2))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

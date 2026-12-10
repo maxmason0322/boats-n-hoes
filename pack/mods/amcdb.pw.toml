@@ -1,0 +1,13 @@
+name = "AMCDB"
+filename = "amcdb-1.4.0.jar"
+side = "server"
+
+[download]
+url = "https://cdn.modrinth.com/data/8X31FLYC/versions/bVQ8aXfb/amcdb-1.4.0.jar"
+hash-format = "sha512"
+hash = "0b8257b87600c4a84318d82206fb6c59bb6f356fcc5f0fad95fff0708421f06bcb0c273ff3b7ed5c92d3ef4ca61836258167663677a27c9324079495409748d4"
+
+[update]
+[update.modrinth]
+mod-id = "8X31FLYC"
+version = "bVQ8aXfb"

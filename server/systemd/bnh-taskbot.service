@@ -1,0 +1,14 @@
+[Unit]
+Description=Boats 'N Hoes in-game task board (!task chat commands -> GitHub)
+After=network-online.target minecraft.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=maxmason
+ExecStart=/home/maxmason/minecraft-automation/bin/bnh-taskbot
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

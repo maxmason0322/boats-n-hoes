@@ -1,0 +1,63 @@
+name: Check for mod updates
+
+# Nightly: look for newer mods / Fabric / Minecraft and put the result on the `staging`
+# branch. The Pi tests `staging` on the real server and promotes it to `main` (which
+# players sync from) only if the server boots cleanly.
+on:
+  schedule:
+    - cron: "0 9 * * *" # 02:00 Mountain, before the Pi's 04:30 update run
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-pack
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install packwiz
+        run: |
+          go install github.com/packwiz/packwiz@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Update pack
+        env:
+          CHANGELOG: ${{ runner.temp }}/changelog.txt
+        run: python tools/update_pack.py
+
+      - name: Push to staging if anything changed
+        env:
+          CHANGELOG: ${{ runner.temp }}/changelog.txt
+        run: |
+          if git diff --quiet -- pack; then
+            echo "Pack is up to date."
+            exit 0
+          fi
+          sed -i "s/^version = \".*\"/version = \"$(date -u +%Y.%m.%d)\"/" pack/pack.toml
+          (cd pack && packwiz refresh)
+          git config user.name "boats-n-hoes-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pack
+          { echo "Pack update $(date -u +%F)"; echo; cat "$CHANGELOG"; } > "$RUNNER_TEMP/msg.txt"
+          git commit -F "$RUNNER_TEMP/msg.txt"
+          git push --force origin HEAD:staging
+          echo "### Pushed to staging" >> "$GITHUB_STEP_SUMMARY"
+          cat "$CHANGELOG" >> "$GITHUB_STEP_SUMMARY"

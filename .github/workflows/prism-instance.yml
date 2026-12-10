@@ -1,0 +1,37 @@
+name: Build Prism instance
+
+# Rebuilds the downloadable Prism Launcher instance whenever the pack's Minecraft or
+# loader version changes, and attaches it to the "Prism instance" release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - pack/pack.toml
+      - tools/build_prism_instance.py
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo packwiz/packwiz-installer-bootstrap --pattern 'packwiz-installer-bootstrap.jar' --dir "$RUNNER_TEMP"
+          python tools/build_prism_instance.py "$RUNNER_TEMP/packwiz-installer-bootstrap.jar" "$RUNNER_TEMP/BoatsNHoes-Prism.zip"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view prism-instance >/dev/null 2>&1 || \
+            gh release create prism-instance --title "Prism instance (always latest)" \
+              --notes "Download **BoatsNHoes-Prism.zip** and drag it into Prism Launcher. See docs/players.md."
+          gh release upload prism-instance "$RUNNER_TEMP/BoatsNHoes-Prism.zip" --clobber

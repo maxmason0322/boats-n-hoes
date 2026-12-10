@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Nightly server updater.
+
+Looks for a new pack on GitHub (the `staging` branch, written by the update-pack workflow,
+or a manual change on `main`), applies it to the server, and verifies the server boots.
+On success `staging` is fast-forwarded into `main`, which is what players' launchers sync.
+On failure everything is rolled back and Discord is told why.
+
+  bnh-update             normal run (systemd timer)
+  bnh-update --dry-run   show what would happen, change nothing
+  bnh-update --now       skip the 24h heads-up wait before a Minecraft version upgrade
+  bnh-update --seed      record the current `main` as deployed (first-time setup)
+  bnh-update --retry     forget previously failed updates and try again
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent.parent / "lib"))
+
+from bnh import config, discord, rcon, server  # noqa: E402
+from bnh import pack as packlib  # noqa: E402
+from bnh.github import Board, GitHub  # noqa: E402
+
+STATE_FILE = config.STATE_DIR / "deployed.json"
+MC_UPGRADE_DELAY = 20 * 3600  # heads-up lead time before an unattended Minecraft version jump
+
+
+def log(msg):
+    print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+
+def load_state():
+    if STATE_FILE.exists():
+        return json.loads(STATE_FILE.read_text())
+    return {"sha": None, "minecraft": None, "loader": None, "rejected": [], "pending_mc": None}
+
+
+def save_state(state):
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2))
+    tmp.replace(STATE_FILE)
+
+
+def fingerprint(p):
+    """Identify a pack by what actually lands on the server, so a failed update isn't retried nightly."""
+    items = sorted((f.path, f.hash) for f in p.server_files()) + [("mc", p.minecraft), ("loader", p.loader)]
+    return "fp:" + hashlib.sha256(json.dumps(items).encode()).hexdigest()[:16]
+
+
+def pick_candidate(gh, state):
+    main = gh.branch_sha("main")
+    staging = gh.branch_sha("staging")
+    if staging and staging != main and staging not in state["rejected"]:
+        if gh.compare(main, staging)["status"] == "ahead":
+            return staging, True
+    if main and main != state["sha"] and main not in state["rejected"]:
+        return main, False
+    return None, False
+
+
+def warn_players(minutes=5):
+    players = rcon.online_players()
+    if not players:
+        return
+    log(f"{len(players)} player(s) online, counting down")
+    rcon.say(f"Server restarting for an update in {minutes} minutes. It should be back in a few minutes.")
+    time.sleep((minutes - 1) * 60)
+    rcon.say("Server restarting for an update in 1 minute.")
+    time.sleep(50)
+    rcon.say("Restarting in 10 seconds. Restart your game afterwards to pick up mod updates!")
+    time.sleep(10)
+
+
+def report_failure(gh, sha, reason, tail, rolled_back):
+    short = sha[:7]
+    status = "Rolled back to the previous version; the server is back up." if rolled_back else (
+        "**Rollback also failed: the server may be down. Needs a human.**")
+    discord.post(
+        f"⚠️ **Server update failed** (`{short}`): {reason}\n{status}\n"
+        f"```\n{tail[-1200:]}\n```"
+    )
+    if not gh.token:
+        return
+    try:
+        issue = gh.create_issue(
+            f"Server update failed ({short})",
+            f"The nightly updater could not apply pack commit `{sha}`.\n\n**Reason:** {reason}\n\n{status}\n\n"
+            f"<details><summary>Server log tail</summary>\n\n```\n{tail}\n```\n</details>\n\n"
+            "After fixing, run `bnh-update --retry` on the Pi.",
+            labels=["update-failed"],
+        )
+        number = config.get("GITHUB_PROJECT_NUMBER")
+        if number:
+            Board(gh, number).add_issue(issue, "Todo")
+    except Exception as e:
+        log(f"could not open GitHub issue: {e}")
+
+
+def run(args):
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    gh = GitHub()
+    state = load_state()
+
+    if args.retry:
+        state["rejected"] = []
+        save_state(state)
+
+    if args.seed:
+        sha = gh.branch_sha("main")
+        new = packlib.Pack(sha).load()
+        p = packlib.plan(new)
+        if p.download:
+            log("server mods differ from main; not seeding. Differences: " + ", ".join(f.name for f in p.download))
+            return 1
+        packlib.save_managed({f.path for f in new.server_files()})
+        state.update(sha=sha, minecraft=new.minecraft, loader=new.loader)
+        save_state(state)
+        log(f"seeded: server matches main@{sha[:7]} (MC {new.minecraft}, loader {new.loader})")
+        if p.unmanaged:
+            log("jars not in the pack (left alone): " + ", ".join(p.unmanaged))
+        return 0
+
+    sha, promote = pick_candidate(gh, state)
+    if not sha:
+        log("up to date")
+        return 0
+    log(f"candidate {sha[:7]} ({'staging' if promote else 'main'})")
+
+    new = packlib.Pack(sha).load()
+    fp = fingerprint(new)
+    if fp in state["rejected"]:
+        log("this exact server-side mod set already failed once; skipping (run with --retry to force)")
+        return 0
+    old = packlib.Pack(state["sha"]).load() if state["sha"] else None
+    mc_change = new.minecraft != state["minecraft"]
+    loader_change = new.loader != state["loader"]
+    changes = packlib.diff_mods(old, new)
+    p = packlib.plan(new)
+
+    # Minecraft version jumps get a heads-up in Discord a day before they happen.
+    if mc_change and not args.now:
+        pend = state.get("pending_mc")
+        if not pend or pend["sha"] != sha:
+            if not args.dry_run:
+                state["pending_mc"] = {"sha": sha, "first_seen": time.time()}
+                save_state(state)
+                discord.post(
+                    f"📣 **Minecraft {new.minecraft} is coming.** Every mod in the pack now supports it, so the server "
+                    f"will upgrade from {state['minecraft']} → {new.minecraft} during tomorrow's nightly update.\n"
+                    f"After it upgrades: open Prism → right-click the Boats 'N Hoes instance → Edit → Version → "
+                    f"set Minecraft to **{new.minecraft}** (and Fabric Loader to **{new.loader}**). Your mods update on their own."
+                )
+            log(f"Minecraft {new.minecraft} upgrade announced; waiting until tomorrow")
+            return 0
+        if time.time() - pend["first_seen"] < MC_UPGRADE_DELAY:
+            log("Minecraft upgrade announced recently; still waiting")
+            return 0
+
+    if mc_change:
+        need = server.required_java(new.minecraft)
+        have = server.java_major()
+        if have < need:
+            reason = f"Minecraft {new.minecraft} needs Java {need} but the Pi has Java {have}"
+            log(reason)
+            if not args.dry_run:
+                state["rejected"] += [sha, fp]
+                save_state(state)
+                report_failure(gh, sha, reason + ". Install it (`sudo apt install openjdk-%d-jre-headless`)." % need,
+                               "", True)
+            return 1
+
+    log(f"plan: download {[f.name for f in p.download]}, remove {p.remove}, "
+        f"MC {state['minecraft']}→{new.minecraft}, loader {state['loader']}→{new.loader}")
+    if p.unmanaged:
+        log("not touching jars outside the pack: " + ", ".join(p.unmanaged))
+
+    if args.dry_run:
+        log("dry run: stopping here")
+        return 0
+
+    if p.empty and not mc_change and not loader_change:
+        log("no server-side changes (client-only update); no restart needed")
+        state.update(sha=sha, minecraft=new.minecraft, loader=new.loader, pending_mc=None)
+        save_state(state)
+        if promote:
+            gh.fast_forward("main", sha)
+        if changes:
+            discord.post("🧩 **Mod pack updated** (client-side only, no server restart):\n```diff\n"
+                         + "\n".join(changes) + "\n```\nRestart your game to pick it up.")
+        return 0
+
+    # ---- apply ----
+    warn_players()
+    log("backing up world")
+    archive = server.backup("preupdate")
+    server.snapshot()
+    log("stopping server")
+    server.stop()
+
+    ok, reason = False, ""
+    try:
+        if mc_change or loader_change:
+            log(f"installing Fabric {new.loader} for Minecraft {new.minecraft}")
+            server.install_fabric(new.minecraft, new.loader)
+        packlib.apply(p, new)
+        log("starting server")
+        ok, reason = server.start_and_wait()
+    except Exception as e:
+        reason = f"{type(e).__name__}: {e}"
+        traceback.print_exc()
+
+    if ok:
+        state.update(sha=sha, minecraft=new.minecraft, loader=new.loader, pending_mc=None)
+        save_state(state)
+        promoted = ""
+        if promote:
+            try:
+                gh.fast_forward("main", sha)
+            except Exception as e:
+                promoted = f"\n(Couldn't publish the pack to players: {e})"
+        head = (f"✅ **Server upgraded to Minecraft {new.minecraft}!** Update your Prism instance version to "
+                f"{new.minecraft} before playing." if mc_change else "✅ **Server updated**, it's back up.")
+        discord.post(head + "\n```diff\n" + ("\n".join(changes) or "(loader/launcher only)") + "\n```"
+                     "Restart your game to get the new mods." + promoted)
+        log("update applied")
+        return 0
+
+    # ---- rollback ----
+    log(f"update failed: {reason}; rolling back")
+    tail = server.log_tail()
+    rolled_back = False
+    try:
+        if server.is_active():
+            server.stop()
+        server.restore_snapshot()
+        if mc_change:
+            log("restoring world from pre-update backup")
+            server.restore_world(archive)
+        rolled_back, _ = server.start_and_wait()
+    except Exception:
+        traceback.print_exc()
+    state["rejected"] += [sha, fp]
+    save_state(state)
+    report_failure(gh, sha, reason, tail, rolled_back)
+    return 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--now", action="store_true")
+    ap.add_argument("--seed", action="store_true")
+    ap.add_argument("--retry", action="store_true")
+    args = ap.parse_args()
+
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(config.STATE_DIR / "update.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another update is running")
+            return 1
+        try:
+            return run(args)
+        except Exception as e:
+            traceback.print_exc()
+            discord.post(f"⚠️ Updater crashed: `{type(e).__name__}: {e}`. Check `journalctl -u bnh-update` on the Pi.")
+            return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

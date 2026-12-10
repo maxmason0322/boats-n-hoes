@@ -1,0 +1,10 @@
+[Unit]
+Description=Boats 'N Hoes nightly server/mod updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=maxmason
+ExecStart=/home/maxmason/minecraft-automation/bin/bnh-update
+TimeoutStartSec=3h
