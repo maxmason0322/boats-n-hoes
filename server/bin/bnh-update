@@ -66,6 +66,19 @@ def pick_candidate(gh, state):
     return None, False
 
 
+def promote_to_main(gh, sha):
+    """Fast-forward main (what players sync) to the tested commit. Retried next run if it fails."""
+    try:
+        gh.fast_forward("main", sha)
+        log(f"main -> {sha[:7]}")
+        return True
+    except Exception as e:
+        log(f"could not promote {sha[:7]} to main: {e}")
+        discord.post(f"⚠️ Server is on pack `{sha[:7]}` but publishing it to players failed: `{e}`. "
+                     "Check GITHUB_TOKEN on the Pi.")
+        return False
+
+
 def warn_players(minutes=5):
     players = rcon.online_players()
     if not players:
@@ -133,6 +146,9 @@ def run(args):
         log("up to date")
         return 0
     log(f"candidate {sha[:7]} ({'staging' if promote else 'main'})")
+    if promote and not gh.token:
+        log("GITHUB_TOKEN not configured: can't publish staging to players, so not applying it to the server either")
+        return 0
 
     new = packlib.Pack(sha).load()
     fp = fingerprint(new)
@@ -190,8 +206,8 @@ def run(args):
         log("no server-side changes (client-only update); no restart needed")
         state.update(sha=sha, minecraft=new.minecraft, loader=new.loader, pending_mc=None)
         save_state(state)
-        if promote:
-            gh.fast_forward("main", sha)
+        if promote and not promote_to_main(gh, sha):
+            return 1
         if changes:
             discord.post("🧩 **Mod pack updated** (client-side only, no server restart):\n```diff\n"
                          + "\n".join(changes) + "\n```\nRestart your game to pick it up.")
@@ -221,11 +237,8 @@ def run(args):
         state.update(sha=sha, minecraft=new.minecraft, loader=new.loader, pending_mc=None)
         save_state(state)
         promoted = ""
-        if promote:
-            try:
-                gh.fast_forward("main", sha)
-            except Exception as e:
-                promoted = f"\n(Couldn't publish the pack to players: {e})"
+        if promote and not promote_to_main(gh, sha):
+            promoted = "\n⚠️ Couldn't publish the new pack to players yet; will retry tonight."
         head = (f"✅ **Server upgraded to Minecraft {new.minecraft}!** Update your Prism instance version to "
                 f"{new.minecraft} before playing." if mc_change else "✅ **Server updated**, it's back up.")
         discord.post(head + "\n```diff\n" + ("\n".join(changes) or "(loader/launcher only)") + "\n```"

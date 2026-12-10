@@ -67,7 +67,9 @@ def online_players():
 def tellraw(target, parts):
     """Send a formatted message. parts: list of (text, color) tuples."""
     comps = [{"text": "[Tasks] ", "color": "gold"}] + [{"text": t, "color": c} for t, c in parts]
-    command(f"tellraw {target} {json.dumps(comps, ensure_ascii=False)}")
+    out = command(f"tellraw {target} {json.dumps(comps, ensure_ascii=False)}")
+    if "<--[HERE]" in out:
+        raise ValueError(f"tellraw rejected: {out}")
 
 
 def say(msg):
