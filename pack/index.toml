@@ -7,12 +7,12 @@ metafile = true
 
 [[files]]
 file = "mods/fabric-api.pw.toml"
-hash = "f2e351c2b4718afe539ee57231dfedd0570099b9f2705a676c38b26ab7bd9037"
+hash = "f996947547f69eeda36f88b4d670cade34651c875e1b1ca39ea92a5fddad487c"
 metafile = true
 
 [[files]]
 file = "mods/farmers-delight-refabricated.pw.toml"
-hash = "95bd6344ae23c9fc446b1878b2e7db35b94e95b27e98fde99b58164e74981898"
+hash = "891734e9fca3de9378ee09ae194d113ac7af8e96c4e0dc36de71f82d6a78b758"
 metafile = true
 
 [[files]]
@@ -22,15 +22,15 @@ metafile = true
 
 [[files]]
 file = "mods/iris.pw.toml"
-hash = "3af2426b8d83a5fcda1ff6de2035d53bcff532653c196f2ea6d7647995e45131"
+hash = "6111cc8a8cd9eb29f54bbdd81fa2c1ca9c7c2b6816e3936413a8efc822a312ca"
 metafile = true
 
 [[files]]
 file = "mods/lithium.pw.toml"
-hash = "bae28aaf888e212a4310264a51e585aa252051fcc2467c309670c7786b923ee5"
+hash = "4906072aba45ef0bacdba28be961e73bbcbd4fc66b28365f548e70a998fbeaa1"
 metafile = true
 
 [[files]]
 file = "mods/sodium.pw.toml"
-hash = "54d699d9ba85bb08b9fd3696a11c7449ea1175a118805855143e1c88fa54aa6b"
+hash = "5c0e98a448107ea40787cad89ca66320d493999b7a4820b2b2c1712f81074aed"
 metafile = true
