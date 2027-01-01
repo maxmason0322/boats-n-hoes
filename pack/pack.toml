@@ -1,13 +1,13 @@
 name = "Boats 'N Hoes"
 author = "maxmason0322"
-version = "2026.12.10"
+version = "2027.01.01"
 pack-format = "packwiz:1.1.0"
 
 [index]
 file = "index.toml"
 hash-format = "sha256"
-hash = "c0e8f6eca84f06062666fa92905b5932d3c510c0e6e5a0b7a74989be0d26e333"
+hash = "dbf3079af95ee6f58856bf51936d10b504a42eeafa29238d0c7f809f833fa031"
 
 [versions]
 fabric = "0.20.1"
-minecraft = "26.3"
+minecraft = "26.4.1"

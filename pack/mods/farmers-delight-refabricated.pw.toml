@@ -1,13 +1,13 @@
 name = "Farmer's Delight Refabricated"
-filename = "FarmersDelight-26.3-3.6.30+refabricated.jar"
+filename = "FarmersDelight-26.4-3.6.33+refabricated.jar"
 side = "both"
 
 [download]
-url = "https://cdn.modrinth.com/data/7vxePowz/versions/dRScyUeE/FarmersDelight-26.3-3.6.30%2Brefabricated.jar"
+url = "https://cdn.modrinth.com/data/7vxePowz/versions/ZD77DdZU/FarmersDelight-26.4-3.6.33%2Brefabricated.jar"
 hash-format = "sha512"
-hash = "099f724599022ac9232f265d62907fdde6ad48a73b246d45930d938a7f850be6a8b520244ffa218a59fdef96b0170fc0c04f00ff91f108b5a02bbc4cb2a013bc"
+hash = "b77f0f444373a3486e188d886bb4399726e2e63b523ed025805492d4e33be04a88a09e5ffc74de5da61dd28793c1324de25a4156a01a704a2fc4b621beb2a161"
 
 [update]
 [update.modrinth]
 mod-id = "7vxePowz"
-version = "dRScyUeE"
+version = "ZD77DdZU"
